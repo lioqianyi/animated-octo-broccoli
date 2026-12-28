@@ -1,3 +1,3 @@
-module github.com/lioqianyi/go-ai-cli
+module go-ai-cli
 
-go 1.27.5
+go 1.21

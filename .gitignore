@@ -1,6 +1,15 @@
+# 环境变量与密钥
 .env
+*.key
+*.pem
+
+# 编译产物
 *.exe
 *.out
-/vendor/
+go-ai-cli
+
+# 编辑器/系统
 .idea/
 .vscode/
+.DS_Store
+Thumbs.db
