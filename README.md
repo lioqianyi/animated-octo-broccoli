@@ -1,13 +1,21 @@
 # go-ai-cli
 
-一个用 Go 语言调用 DeepSeek API 的最小命令行示例。
+基于 DeepSeek API 的 Go 命令行对话工具。
 
 ## 功能
-- 读取环境变量 `DEEPSEEK_API_KEY`
-- 向 DeepSeek 发送一条 user 消息
-- 打印模型返回的内容
+- 多轮对话，保留 system/user/assistant 上下文
+- 支持流式输出（stream: true）
+- 输入 `/json 内容` 触发结构化输出，并保存到 `result.json`
 
-## 运行方式
+## 运行
 1. 设置环境变量：
-   ```powershell
-   setx DEEPSEEK_API_KEY "你的DeepSeek Key"
+   PowerShell: `$env:DEEPSEEK_API_KEY="你的Key"`
+2. 运行：
+   `go run main.go`
+   或编译：
+   `go build -o go-ai-cli.exe .`
+   `.\go-ai-cli.exe`
+
+## 示例
+输入：`/json Go 是一门静态编译语言...`
+输出并生成 `result.json`

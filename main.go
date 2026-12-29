@@ -61,7 +61,50 @@ type SummaryResult struct {
 	Summary string   `json:"summary"`
 }
 
-// ---------- 流式调用（Day 1–2） ----------
+// 对可重试错误进行最多 maxRetries 次重试
+func doPostWithRetry(jsonData []byte, apiKey string, stream bool, client *http.Client, maxRetries int) (*http.Response, error) {
+	var lastErr error
+
+	for attempt := 1; attempt <= maxRetries; attempt++ {
+		req, err := http.NewRequest("POST", apiURL, bytes.NewBuffer(jsonData))
+		if err != nil {
+			return nil, fmt.Errorf("创建请求失败: %w", err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+		if stream {
+			req.Header.Set("Accept", "text/event-stream")
+		}
+
+		resp, err := client.Do(req)
+		if err != nil {
+			lastErr = err
+			fmt.Printf("第 %d 次请求失败: %v，准备重试...\n", attempt, err)
+			time.Sleep(time.Duration(attempt) * time.Second)
+			continue
+		}
+
+		// 限流或服务端错误才重试
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+			body, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			lastErr = fmt.Errorf("API 状态码 %d: %s", resp.StatusCode, string(body))
+			if attempt < maxRetries {
+				fmt.Printf("第 %d 次收到可重试错误 %d，等待后重试...\n", attempt, resp.StatusCode)
+				time.Sleep(time.Duration(attempt) * time.Second)
+				continue
+			}
+			return nil, lastErr
+		}
+
+		// 其他状态码（如 401/400/200）直接返回给调用方处理，不重试
+		return resp, nil
+	}
+
+	return nil, fmt.Errorf("重试 %d 次后仍失败: %w", maxRetries, lastErr)
+}
+
+// ---------- 流式调用（Day 1–2 + Day 5 重试） ----------
 func callDeepSeekStream(messages []Message) (string, error) {
 	apiKey := os.Getenv(apiKeyEn)
 	if apiKey == "" {
@@ -78,16 +121,8 @@ func callDeepSeekStream(messages []Message) (string, error) {
 		return "", fmt.Errorf("序列化请求失败: %w", err)
 	}
 
-	req, err := http.NewRequest("POST", apiURL, bytes.NewBuffer(jsonData))
-	if err != nil {
-		return "", fmt.Errorf("创建请求失败: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+apiKey)
-	req.Header.Set("Accept", "text/event-stream")
-
 	client := &http.Client{Timeout: 120 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := doPostWithRetry(jsonData, apiKey, true, client, 3)
 	if err != nil {
 		return "", fmt.Errorf("请求失败: %w", err)
 	}
@@ -132,7 +167,7 @@ func callDeepSeekStream(messages []Message) (string, error) {
 	return fullContent.String(), nil
 }
 
-// ---------- JSON Mode 调用（Day 3–4） ----------
+// ---------- JSON Mode 调用（Day 3–4 + Day 5 重试） ----------
 func callDeepSeekJSON(messages []Message) (string, error) {
 	apiKey := os.Getenv(apiKeyEn)
 	if apiKey == "" {
@@ -150,15 +185,8 @@ func callDeepSeekJSON(messages []Message) (string, error) {
 		return "", fmt.Errorf("序列化请求失败: %w", err)
 	}
 
-	req, err := http.NewRequest("POST", apiURL, bytes.NewBuffer(jsonData))
-	if err != nil {
-		return "", fmt.Errorf("创建请求失败: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+apiKey)
-
 	client := &http.Client{Timeout: 60 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := doPostWithRetry(jsonData, apiKey, false, client, 3)
 	if err != nil {
 		return "", fmt.Errorf("请求失败: %w", err)
 	}
