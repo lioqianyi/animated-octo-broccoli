@@ -24,10 +24,15 @@ type Message struct {
 	Content string `json:"content"`
 }
 
+type ResponseFormat struct {
+	Type string `json:"type"`
+}
+
 type ChatRequest struct {
-	Model    string    `json:"model"`
-	Messages []Message `json:"messages"`
-	Stream   bool      `json:"stream"`
+	Model          string          `json:"model"`
+	Messages       []Message       `json:"messages"`
+	Stream         bool            `json:"stream"`
+	ResponseFormat *ResponseFormat `json:"response_format,omitempty"`
 }
 
 // 流式分片结构
@@ -39,8 +44,24 @@ type StreamChunk struct {
 	} `json:"choices"`
 }
 
-// ---------- 流式调用 DeepSeek ----------
-// 一边逐字打印到终端，一边用 strings.Builder 拼出完整回答返回，供多轮上下文使用
+// 非流式响应结构（用于 JSON Mode）
+type ChatResponse struct {
+	Choices []struct {
+		Message Message `json:"message"`
+	} `json:"choices"`
+	Error *struct {
+		Message string `json:"message"`
+	} `json:"error,omitempty"`
+}
+
+// 结构化输出目标
+type SummaryResult struct {
+	Title   string   `json:"title"`
+	Points  []string `json:"points"`
+	Summary string   `json:"summary"`
+}
+
+// ---------- 流式调用（Day 1–2） ----------
 func callDeepSeekStream(messages []Message) (string, error) {
 	apiKey := os.Getenv(apiKeyEn)
 	if apiKey == "" {
@@ -50,7 +71,7 @@ func callDeepSeekStream(messages []Message) (string, error) {
 	reqBody := ChatRequest{
 		Model:    model,
 		Messages: messages,
-		Stream:   true, // 开启流式
+		Stream:   true,
 	}
 	jsonData, err := json.Marshal(reqBody)
 	if err != nil {
@@ -72,7 +93,6 @@ func callDeepSeekStream(messages []Message) (string, error) {
 	}
 	defer resp.Body.Close()
 
-	// 非 200 状态码，读取错误信息并返回
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
 		return "", fmt.Errorf("API 状态码 %d: %s", resp.StatusCode, string(body))
@@ -95,21 +115,117 @@ func callDeepSeekStream(messages []Message) (string, error) {
 
 		var chunk StreamChunk
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
-			continue // 单个分片解析失败跳过，不中断流
+			continue
 		}
 		if len(chunk.Choices) > 0 {
 			content := chunk.Choices[0].Delta.Content
 			fullContent.WriteString(content)
-			fmt.Print(content) // 逐字打印效果
+			fmt.Print(content)
 		}
 	}
-	fmt.Println() // 流结束后换行
+	fmt.Println()
 
 	if err := scanner.Err(); err != nil {
 		return "", fmt.Errorf("读取流失败: %w", err)
 	}
 
 	return fullContent.String(), nil
+}
+
+// ---------- JSON Mode 调用（Day 3–4） ----------
+func callDeepSeekJSON(messages []Message) (string, error) {
+	apiKey := os.Getenv(apiKeyEn)
+	if apiKey == "" {
+		return "", fmt.Errorf("未设置环境变量 %s，请先设置后再运行", apiKeyEn)
+	}
+
+	reqBody := ChatRequest{
+		Model:          model,
+		Messages:       messages,
+		Stream:         false,
+		ResponseFormat: &ResponseFormat{Type: "json_object"},
+	}
+	jsonData, err := json.Marshal(reqBody)
+	if err != nil {
+		return "", fmt.Errorf("序列化请求失败: %w", err)
+	}
+
+	req, err := http.NewRequest("POST", apiURL, bytes.NewBuffer(jsonData))
+	if err != nil {
+		return "", fmt.Errorf("创建请求失败: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+apiKey)
+
+	client := &http.Client{Timeout: 60 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("请求失败: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", fmt.Errorf("读取响应失败: %w", err)
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("API 状态码 %d: %s", resp.StatusCode, string(body))
+	}
+
+	var chatResp ChatResponse
+	if err := json.Unmarshal(body, &chatResp); err != nil {
+		return "", fmt.Errorf("解析响应失败: %w，原始响应: %s", err, string(body))
+	}
+	if chatResp.Error != nil {
+		return "", fmt.Errorf("API 错误: %s", chatResp.Error.Message)
+	}
+	if len(chatResp.Choices) == 0 {
+		return "", fmt.Errorf("API 未返回回答，原始响应: %s", string(body))
+	}
+
+	return chatResp.Choices[0].Message.Content, nil
+}
+
+// ---------- 结构化总结并保存 JSON ----------
+func summarizeToJSON(text string) error {
+	sysPrompt := `你是一个信息提取器。请严格只输出 JSON，不要包含 markdown 代码块或任何额外解释。
+JSON 格式必须为：{"title":"标题","points":["要点1","要点2"],"summary":"总结"}`
+
+	msgs := []Message{
+		{Role: "system", Content: sysPrompt},
+		{Role: "user", Content: "请总结以下内容：\n" + text},
+	}
+
+	raw, err := callDeepSeekJSON(msgs)
+	if err != nil {
+		return err
+	}
+
+	// 容错：有些模型即使要求纯 JSON，也可能包一层 ```json ... ```
+	raw = strings.TrimSpace(raw)
+	raw = strings.TrimPrefix(raw, "```json")
+	raw = strings.TrimPrefix(raw, "```")
+	raw = strings.TrimSuffix(raw, "```")
+	raw = strings.TrimSpace(raw)
+
+	var result SummaryResult
+	if err := json.Unmarshal([]byte(raw), &result); err != nil {
+		return fmt.Errorf("反序列化失败: %w，原始内容: %s", err, raw)
+	}
+
+	pretty, err := json.MarshalIndent(result, "", "  ")
+	if err != nil {
+		return fmt.Errorf("格式化 JSON 失败: %w", err)
+	}
+
+	if err := os.WriteFile("result.json", pretty, 0644); err != nil {
+		return fmt.Errorf("写入 result.json 失败: %w", err)
+	}
+
+	fmt.Println("✅ 已保存到 result.json：")
+	fmt.Println(string(pretty))
+	return nil
 }
 
 // ---------- 主程序 ----------
@@ -121,6 +237,7 @@ func main() {
 	}
 
 	fmt.Println("Go AI CLI 已启动（DeepSeek 流式）。输入问题回车，输入 exit 退出。")
+	fmt.Println("输入 /json 文本内容 ，可触发结构化总结并保存为 result.json。")
 	reader := bufio.NewReader(os.Stdin)
 
 	for {
@@ -139,20 +256,29 @@ func main() {
 			break
 		}
 
-		// 追加 user 消息
+		// 特殊命令：/json 触发结构化输出演示
+		if strings.HasPrefix(question, "/json ") {
+			text := strings.TrimPrefix(question, "/json ")
+			if strings.TrimSpace(text) == "" {
+				fmt.Println("请提供要总结的文本，例如：/json Go 是一门静态类型语言，编译快，并发强。")
+				continue
+			}
+			if err := summarizeToJSON(text); err != nil {
+				fmt.Println("结构化总结失败:", err)
+			}
+			continue
+		}
+
+		// 普通流式对话
 		messages = append(messages, Message{Role: "user", Content: question})
 
 		fmt.Print("AI: ")
 		answer, err := callDeepSeekStream(messages)
 		if err != nil {
 			fmt.Println("调用失败:", err)
-			// 失败时移除刚追加的 user 消息，避免污染上下文
 			messages = messages[:len(messages)-1]
 			continue
 		}
-
-		// 注意：流式内容已经在函数里打印过了，这里不再 fmt.Println(answer)
-		// 但必须把完整 answer 追加到历史中，保证下一轮仍记得上下文
 		messages = append(messages, Message{Role: "assistant", Content: answer})
 	}
 }
