@@ -12,11 +12,10 @@ import (
 	"time"
 )
 
-// ---------- 配置 ----------
 const (
+	apiKeyEn = "DEEPSEEK_API_KEY"
 	apiURL   = "https://api.deepseek.com/chat/completions"
 	model    = "deepseek-chat"
-	apiKeyEn = "DEEPSEEK_API_KEY"
 )
 
 // ---------- 请求/响应结构 ----------
@@ -31,17 +30,18 @@ type ChatRequest struct {
 	Stream   bool      `json:"stream"`
 }
 
-type ChatResponse struct {
+// 流式分片结构
+type StreamChunk struct {
 	Choices []struct {
-		Message Message `json:"message"`
+		Delta struct {
+			Content string `json:"content"`
+		} `json:"delta"`
 	} `json:"choices"`
-	Error *struct {
-		Message string `json:"message"`
-	} `json:"error,omitempty"`
 }
 
-// ---------- 调用 DeepSeek ----------
-func callDeepSeek(messages []Message) (string, error) {
+// ---------- 流式调用 DeepSeek ----------
+// 一边逐字打印到终端，一边用 strings.Builder 拼出完整回答返回，供多轮上下文使用
+func callDeepSeekStream(messages []Message) (string, error) {
 	apiKey := os.Getenv(apiKeyEn)
 	if apiKey == "" {
 		return "", fmt.Errorf("未设置环境变量 %s，请先设置后再运行", apiKeyEn)
@@ -50,7 +50,7 @@ func callDeepSeek(messages []Message) (string, error) {
 	reqBody := ChatRequest{
 		Model:    model,
 		Messages: messages,
-		Stream:   false,
+		Stream:   true, // 开启流式
 	}
 	jsonData, err := json.Marshal(reqBody)
 	if err != nil {
@@ -63,45 +63,64 @@ func callDeepSeek(messages []Message) (string, error) {
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+apiKey)
+	req.Header.Set("Accept", "text/event-stream")
 
-	client := &http.Client{Timeout: 60 * time.Second}
+	client := &http.Client{Timeout: 120 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("请求失败: %w", err)
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return "", fmt.Errorf("读取响应失败: %w", err)
+	// 非 200 状态码，读取错误信息并返回
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		return "", fmt.Errorf("API 状态码 %d: %s", resp.StatusCode, string(body))
 	}
 
-	var chatResp ChatResponse
-	if err := json.Unmarshal(body, &chatResp); err != nil {
-		return "", fmt.Errorf("解析响应失败: %w，原始响应: %s", err, string(body))
+	scanner := bufio.NewScanner(resp.Body)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+
+	var fullContent strings.Builder
+
+	for scanner.Scan() {
+		line := scanner.Text()
+		if line == "" || !strings.HasPrefix(line, "data: ") {
+			continue
+		}
+		data := strings.TrimPrefix(line, "data: ")
+		if data == "[DONE]" {
+			break
+		}
+
+		var chunk StreamChunk
+		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+			continue // 单个分片解析失败跳过，不中断流
+		}
+		if len(chunk.Choices) > 0 {
+			content := chunk.Choices[0].Delta.Content
+			fullContent.WriteString(content)
+			fmt.Print(content) // 逐字打印效果
+		}
+	}
+	fmt.Println() // 流结束后换行
+
+	if err := scanner.Err(); err != nil {
+		return "", fmt.Errorf("读取流失败: %w", err)
 	}
 
-	if chatResp.Error != nil {
-		return "", fmt.Errorf("API 错误: %s", chatResp.Error.Message)
-	}
-	if len(chatResp.Choices) == 0 {
-		return "", fmt.Errorf("API 未返回回答，原始响应: %s", string(body))
-	}
-
-	return chatResp.Choices[0].Message.Content, nil
+	return fullContent.String(), nil
 }
 
 // ---------- 主程序 ----------
 func main() {
-	// 系统提示词：体现 system 角色
 	systemPrompt := "你是一个简洁、准确的中文 AI 助手，回答尽量控制在三句话以内。"
 
-	// 对话历史：包含 system / user / assistant
 	messages := []Message{
 		{Role: "system", Content: systemPrompt},
 	}
 
-	fmt.Println("Go AI CLI 已启动（DeepSeek）。输入问题回车，输入 exit 退出。")
+	fmt.Println("Go AI CLI 已启动（DeepSeek 流式）。输入问题回车，输入 exit 退出。")
 	reader := bufio.NewReader(os.Stdin)
 
 	for {
@@ -124,16 +143,16 @@ func main() {
 		messages = append(messages, Message{Role: "user", Content: question})
 
 		fmt.Print("AI: ")
-		answer, err := callDeepSeek(messages)
+		answer, err := callDeepSeekStream(messages)
 		if err != nil {
 			fmt.Println("调用失败:", err)
 			// 失败时移除刚追加的 user 消息，避免污染上下文
 			messages = messages[:len(messages)-1]
 			continue
 		}
-		fmt.Println(answer)
 
-		// 追加 assistant 消息，保留上下文
+		// 注意：流式内容已经在函数里打印过了，这里不再 fmt.Println(answer)
+		// 但必须把完整 answer 追加到历史中，保证下一轮仍记得上下文
 		messages = append(messages, Message{Role: "assistant", Content: answer})
 	}
 }
