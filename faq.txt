@@ -1,0 +1,76 @@
+Go AI CLI 常见问题 FAQ
+
+Q: 什么是 go-ai-cli？
+A: go-ai-cli 是一个基于 DeepSeek API 的 Go 命令行 AI 对话工具，支持多轮对话、流式输出，以及通过 /json 指令生成结构化 JSON 并保存为 result.json。
+
+Q: 如何设置 DeepSeek API Key？
+A: 在 PowerShell 中先进入项目目录，再执行：$env:DEEPSEEK_API_KEY="sk-你的真实Key"。不要写进代码，不要提交到 GitHub。如果 Key 泄露，请立即到 DeepSeek 后台吊销并重新生成。
+
+Q: API Key 应该放在哪里？
+A: 只放在环境变量中，例如 PowerShell 的 $env:DEEPSEEK_API_KEY。代码中通过 os.Getenv("DEEPSEEK_API_KEY") 读取，.gitignore 要忽略 .env、exe 和密钥文件。
+
+Q: 为什么不能把 API Key 写进代码？
+A: 写进代码或提交到 GitHub 会导致密钥泄露，可能被别人盗刷。正确方式是使用环境变量或密钥管理工具，并定期轮换。
+
+Q: 如何启动 go-ai-cli？
+A: 方式一：go run main.go；方式二：先 go build -o go-ai-cli.exe .，再执行 .\go-ai-cli.exe。启动后会出现“你: ”提示符。
+
+Q: 如何编译成 exe？
+A: 在项目目录执行：go build -o go-ai-cli.exe .。编译成功后运行 .\go-ai-cli.exe。注意修改代码后要重新编译，否则运行的是旧版本。
+
+Q: 程序如何退出？
+A: 在“你: ”提示符后输入 exit 或 quit 回车即可退出。也可以按 Ctrl+C 强制退出。
+
+Q: 支持多轮对话吗？
+A: 支持。程序在 messages 数组中保留 system、user、assistant 三种角色，并把历史回答追加到上下文，从而实现多轮对话。
+
+Q: system、user、assistant 分别是什么角色？
+A: system 用于设定助手行为和约束；user 是用户输入的问题；assistant 是模型返回的回答。三者共同组成多轮对话上下文。
+
+Q: 支持流式输出吗？
+A: 支持。请求中开启 stream: true，程序逐行读取 SSE 的 data 行，解析 delta.content 并实时打印，最后处理 [DONE]。
+
+Q: 普通调用和流式输出有什么区别？
+A: 普通调用是等全部回答完，一次性返回完整 JSON；流式输出是服务端按 SSE 格式一行行推送 data: {...}，程序一边读一边解析 delta.content 并打印。
+
+Q: 什么是 /json 模式？
+A: 在“你: ”后输入 /json 你的文本内容，程序会要求模型返回严格 JSON，解析成 Go 结构体后打印，并保存为当前目录下的 result.json。
+
+Q: result.json 里通常有哪些字段？
+A: 默认包含 title（标题）、points（要点数组）、summary（总结）三个字段。
+
+Q: 为什么 /json 模式要求严格 JSON？
+A: 严格 JSON 方便程序解析成结构体，可校验、入库、保存文件，不依赖脆弱的字符串切分，适合信息抽取、分类和批量处理。
+
+Q: 如何强制模型返回严格 JSON？
+A: 在提示词中要求只输出 JSON，不要解释和 Markdown 代码块，给出字段示例；必要时使用 API 的 JSON 模式参数，并在 Go 侧用 json.Unmarshal 校验，失败时提示或重试。
+
+Q: 为什么运行时报 401 Authentication Fails？
+A: 说明 API Key 无效或被覆盖。请检查当前 PowerShell 的 $env:DEEPSEEK_API_KEY 是否为真实有效 Key，不要在程序“你: ”提示符后输入 PowerShell 命令。
+
+Q: 为什么输入的问题被 PowerShell 当成命令报错？
+A: 因为程序已经退出回到 PS 提示符，此时输入自然语言会被 PowerShell 当命令执行。请先重新运行 go run main.go，看到“你: ”后再输入问题。
+
+Q: 为什么看不到 result.json 文件？
+A: 常见原因有三个：没有输入 /json 指令触发结构化模式；main.go 还没有写保存文件逻辑；或者运行的是旧 exe。请重新 go run main.go 或重新 go build 后再测试。
+
+Q: 修改了 main.go 但程序行为没变？
+A: 可能是运行了旧的 go-ai-cli.exe。修改代码后要重新执行 go build -o go-ai-cli.exe .，或者直接用 go run main.go。
+
+Q: 如何把代码提交到 GitHub？
+A: 在项目目录依次执行：git add .、git commit -m "说明"、git push。提交前用 git status 确认没有把 exe、result.json 或 Key 文件误加进去。
+
+Q: git add 时出现 LF will be replaced by CRLF 警告是什么意思？
+A: 这是 Windows 换行符提示，不是错误。说明文件当前是 LF，Git 在 Windows 下可能转为 CRLF，不影响提交和运行，可以忽略。
+
+Q: 如何配置 SSH Key 连接 GitHub？
+A: 执行 ssh-keygen -t ed25519 -C "你的GitHub邮箱"，一路回车生成密钥；用 cat ~/.ssh/id_ed25519.pub 查看公钥并复制到 GitHub 的 SSH and GPG keys 页面；最后用 ssh -T git@github.com 验证。
+
+Q: 什么是 JSON？
+A: JSON 是一种轻量级数据交换格式，用对象、数组和键值对表示结构化数据，跨语言通用，适合 API 通信和配置文件。
+
+Q: SSE 流式输出和严格 JSON 输出是一个概念吗？
+A: 不是。SSE 流式输出改的是传输方式，回答怎么从服务器送到程序；严格 JSON 输出改的是模型回答内容本身必须是结构化 JSON。两者可以同时使用。
+
+Q: 知识库没有答案时应该怎么回答？
+A: 统一回复：抱歉，知识库中暂未找到该问题的答案。请换个问法，或联系管理员补充 FAQ。不要自由发挥或编造不存在的功能。
